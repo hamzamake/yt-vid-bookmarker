@@ -59,3 +59,65 @@ html[data-ytb-pending] .ytb-bookmark-marker {
   opacity: 1;
   transform: none;
 }
+
+/* Hold / Don't bookmark buttons at the right end of the title row. The row becomes
+   a flex row so a long title wraps beside the button instead of under it. */
+ytd-watch-metadata #title:has(> .ytb-buttons) {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+ytd-watch-metadata #title:has(> .ytb-buttons) > h1 {
+  flex: 1;
+  min-width: 0;
+}
+.ytb-buttons {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+.ytb-btn[hidden] { display: none; }
+.ytb-btn {
+  flex: none;
+  height: 36px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 18px;
+  background: var(--yt-spec-badge-chip-background, rgba(255, 255, 255, 0.1));
+  color: var(--yt-spec-text-primary, #f1f1f1);
+  font: 500 14px/36px Roboto, Arial, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ytb-btn:hover {
+  background: var(--yt-spec-button-chip-background-hover, rgba(255, 255, 255, 0.2));
+}
+.ytb-btn.ytb-on {
+  color: #3ea6ff;
+  box-shadow: inset 0 0 0 1px #3ea6ff;
+}
+
+/* Same buttons in the player's control bar, right after the time. They live
+   inside YouTube's controls, so they hide with them. The player is always dark,
+   so these don't follow the page theme. Hidden in small players and during ads
+   so they never crowd out YouTube's own controls. */
+.ytb-player-buttons {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  margin: 0 8px;
+}
+.ytb-player-buttons .ytb-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font: 500 13px/28px Roboto, Arial, sans-serif;
+}
+.ytb-player-buttons .ytb-btn:hover { background: rgba(255, 255, 255, 0.2); }
+.ytb-player-buttons .ytb-btn.ytb-on { color: #3ea6ff; }
+#movie_player.ytp-small-mode .ytb-player-buttons,
+#movie_player.ad-showing .ytb-player-buttons { display: none; }
