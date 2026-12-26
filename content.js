@@ -27,6 +27,7 @@ let title = "";           // last known title of the current video
 let linkTime = null;      // start time in the URL this video was opened with (?t= / ?start=)
 let markerTime = null;    // bookmarked time to show on the progress bar
 let lastSave = 0;
+let saved = null;         // last bookmark loaded or written by this tab
 let lookupDone = false;   // finished checking storage for an existing bookmark
 let resumeTo = null;      // saved time to jump to, while resuming
 let resumeDuration = 0;   // saved duration, to make sure the player has the right video
@@ -34,6 +35,8 @@ let resumeSeeked = false; // already jumped to resumeTo
 let resumeUntil = 0;      // end of the guard window (0 = not counting down yet)
 let resumeLastTime = null; // where the video was at the last check while guarding the resume
 let corrections = 0;
+let awayAt = null;        // position when the tab was hidden while paused, to restore if YouTube reloads the video
+let stayPausedUntil = 0;  // synced while paused: undo YouTube starting the video until then
 let mismatchSince = 0;    // when the player's video length first didn't match the bookmark
 let finished = false;     // video played to the end and its bookmark was deleted
 let removed = false;      // bookmark was removed elsewhere (website, popup): don't bring it back
@@ -203,6 +206,10 @@ function isUnconfirmedJump(time) {
 function flush() {
   if (!active || !last || excluded || held) return;
   if (last.id === currentId && isUnconfirmedJump(last.time)) return;
+  // Timer, hide and unload events can all fire without any new progress.
+  if (saved && last.time === saved.time && last.duration === saved.duration &&
+      last.title === saved.title && last.link === saved.link) return;
+  saved = last;
   writeBookmark({ ...last, updatedAt: Date.now() });
   lastSave = Date.now();
   if (last.id === currentId) markerTime = last.time;
@@ -277,7 +284,8 @@ function tryResume() {
   // Only count the guard down once the video is actually playing on screen.
   // Restored and background tabs don't start until you look at them, and
   // that's when YouTube applies its own resume position.
-  if (!resumeUntil && !video.paused && !document.hidden) resumeUntil = now + RESUME_GUARD_MS;
+  // Buffering doesn't count: an unloaded tab can take a while to get going.
+  if (!resumeUntil && !video.paused && video.readyState >= 3 && !document.hidden) resumeUntil = now + RESUME_GUARD_MS;
   if ((resumeUntil && now > resumeUntil) || corrections >= MAX_CORRECTIONS) return endResume();
 
   // Playing on from the bookmark is fine; only a sudden jump means YouTube
@@ -289,6 +297,7 @@ function tryResume() {
     corrections++;
     video.currentTime = expected;
     log(`YouTube moved the video, jumping back to ${formatTime(Math.floor(expected))}`);
+    toast(`YouTube moved the video · back to ${formatTime(Math.floor(expected))}`);
   } else {
     resumeLastTime = t;
   }
@@ -300,6 +309,21 @@ function endResume() {
   resumeUntil = 0;
   resumeLastTime = null;
   mismatchSince = 0;
+  awayAt = null;
+}
+
+// Chrome or YouTube can unload a paused video in a tab you left, and YouTube
+// then reloads it at an older position. Coming back, guard where you were the
+// same way as when a video is opened.
+function guardReturn() {
+  const was = awayAt;
+  awayAt = null;
+  if (!was || was.id !== currentId || !active || resumeTo != null) return;
+  resumeTo = was.time;
+  resumeDuration = was.duration;
+  resumeSeeked = true; // normally still there, so only move it if YouTube did
+  corrections = 0;
+  tryResume();
 }
 
 // Blue marker on the progress bar at the bookmarked time. Re-drawn every tick
@@ -479,8 +503,10 @@ function switchTo(id) {
   title = "";
   markerTime = null;
   lastSave = 0;
+  saved = null;
   lookupDone = false;
   corrections = 0;
+  stayPausedUntil = 0;
   prevTime = null;
   watched = 0;
   pendingJump = false;
@@ -495,6 +521,7 @@ function switchTo(id) {
     excluded = !!skip;
     if (b && !excluded) {
       // Already bookmarked: keep it updated from the start.
+      saved = b;
       active = true;
       title = b.title || "";
       markerTime = b.time;
@@ -554,12 +581,22 @@ on(document, "timeupdate", (e) => {
   update();
 }, true);
 
+// YouTube can start a paused video when a synced time moves it. Pause it again,
+// unless you just clicked or pressed a key here (then it was you).
+on(document, "play", (e) => {
+  if (Date.now() < stayPausedUntil && e.target === getVideo() && getVideoId() === currentId &&
+      !navigator.userActivation.isActive) e.target.pause();
+}, true);
+
 // If you seek yourself while we're resuming, stop overriding you.
 on(document, "mousedown", (e) => {
-  if (resumeSeeked && e.target.closest && e.target.closest(".ytp-progress-bar-container")) endResume();
+  // Outside the player counts too: timestamps in comments, chapters, the transcript.
+  if (resumeSeeked && e.target.closest &&
+      (e.target.closest(".ytp-progress-bar-container") || !e.target.closest("#movie_player"))) endResume();
 }, true);
 on(document, "keydown", (e) => {
-  if (resumeSeeked) endResume();
+  // Only keys that seek: Space or K to start playing must not drop the guard.
+  if (resumeSeeked && !isTyping(e) && /^(Arrow(Left|Right)|Home|End|[jl0-9,.])$/i.test(e.key)) endResume();
   // B jumps back to the bookmark, unless you're typing somewhere.
   if (isTyping(e) || e.key?.toLowerCase() !== "b" || e.ctrlKey || e.altKey || e.metaKey) return;
   if (jumpToBookmark()) {
@@ -595,6 +632,7 @@ chrome.storage.onChanged.addListener((changes) => {
     const now = !!changes[EXCLUDED].newValue?.[currentId];
     if (now !== excluded) {
       excluded = now;
+      saved = null;
       held = false;
       active = false;
       removed = false;
@@ -613,6 +651,7 @@ chrome.storage.onChanged.addListener((changes) => {
   // Removed (on the website or in the popup): stop saving it, or the next save
   // would bring it right back. Opening the video again starts over.
   if (!b) {
+    saved = null;
     if (finished || removed || !active) return;
     removed = true;
     held = false;
@@ -626,7 +665,8 @@ chrome.storage.onChanged.addListener((changes) => {
     return;
   }
   // Put back (the popup's Undo): carry on saving.
-  if (removed) {
+  const websiteEdit = b.editedAt && b.editedAt !== change.oldValue?.editedAt;
+  if (removed && !websiteEdit) {
     removed = false;
     active = true;
     markerTime = b.time;
@@ -634,7 +674,13 @@ chrome.storage.onChanged.addListener((changes) => {
   }
   // Added or re-timed on the website: go to that time, or this tab would save
   // its old position right over it.
-  if (!b.editedAt || b.editedAt === change.oldValue?.editedAt) return;
+  if (!websiteEdit) return;
+  saved = b;
+  removed = false;
+  finished = false;
+  corrections = 0;
+  prevTime = null;
+  watched = 0;
   active = true;
   held = false;
   last = null; // the old position, don't save it
@@ -643,6 +689,7 @@ chrome.storage.onChanged.addListener((changes) => {
   endResume();
   resumeTo = b.time;
   resumeDuration = b.duration;
+  if (getVideo()?.paused) stayPausedUntil = Date.now() + RESUME_GUARD_MS;
   tryResume();
   toast(`Bookmark changed on the website, moved to ${formatTime(b.time)}`);
 });
@@ -670,7 +717,13 @@ on(document, "ended", (e) => {
 // Save right away when pausing, seeking, switching tabs, minimizing or closing.
 on(document, "pause", (e) => { if (e.target === getVideo()) saveNow(); }, true);
 on(document, "seeked", (e) => { if (e.target === getVideo()) saveNow(); }, true);
-on(document, "visibilitychange", () => { if (document.hidden) saveNow(); });
+on(document, "visibilitychange", () => {
+  if (!document.hidden) return guardReturn();
+  saveNow();
+  awayAt = resumeTo == null && getVideo()?.paused ? last : null;
+});
+// Started from the media keys while hidden: it's moving on, so the old spot is stale.
+on(document, "playing", () => { if (document.hidden) awayAt = null; }, true);
 on(window, "pagehide", () => { record(); leave(); });
 on(window, "beforeunload", () => { record(); leave(); });
 

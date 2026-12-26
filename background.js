@@ -147,9 +147,8 @@ async function push() {
   await chrome.storage.local.set({ [STATUS_KEY]: { ...status, at: Date.now() } });
 }
 
-// Bring in videos added, removed or re-timed on the website, unless you've
-// watched that video here since. Each change is handled once and then listed
-// as handled when uploading, which is what tells the server to forget it.
+// Apply each website edit once before acknowledging it. An open tab can
+// autosave after the edit without ever having seen the new position.
 // editedAt lets an open tab of that video notice the new time.
 async function pullEdits(sync, all) {
   const res = await fetch(`${sync.url}/api/bookmarks`, {
@@ -166,9 +165,8 @@ async function pullEdits(sync, all) {
     if (done[id] === edit.at) continue;
     const key = `bm:${id}`;
     const b = all[key];
-    if (b && b.updatedAt > edit.at) continue; // watched here after the change
     if (edit.deleted) {
-      if (b) removed.push(key);
+      removed.push(key); // a tab may have saved while the GET was in flight
     } else if (edit.bookmark && Number.isFinite(edit.bookmark.time)) {
       changed[key] = { ...(b || edit.bookmark), time: edit.bookmark.time, updatedAt: edit.at, editedAt: edit.at };
     }
